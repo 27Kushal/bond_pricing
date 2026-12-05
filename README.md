@@ -12,6 +12,25 @@ All primary targets execute inside Docker using a digest-pinned `python:3.12-sli
 - `make bench` — run reproducible performance benchmarks inside the runtime container (`aarch64` native)
 - `make local-run` — run locally with `PYTHONPATH=src python3 -m bondengine.cli`
 
+Plain Docker equivalents (no `make` required):
+
+```bash
+# Equivalent to: make run
+docker build --target runtime -t bondengine:runtime .
+docker run --rm -v "$(pwd)/data/sample:/input:ro" bondengine:runtime python -m bondengine.cli --data-dir /input
+
+# Equivalent to: make run DATA_DIR=/path/to/data
+docker run --rm -v "/path/to/data:/input:ro" bondengine:runtime python -m bondengine.cli --data-dir /input
+
+# Equivalent to: make test
+docker build --target test -t bondengine:test .
+docker run --rm bondengine:test
+```
+
+## Execution Flow
+
+`input files (holidays.json, curve_quotes.csv, bonds.csv, demand.csv)` -> `validation (io.py)` -> `calendars, schedules & day counts (calendar.py, schedule.py, daycount.py)` -> `cashflows & curve bootstrap (cashflows.py, curve.py)` -> `pricing, yield solver & risk (pricing.py, risk.py)` -> `demand elasticity (elasticity.py)` -> `JSON output (cli.py)`.
+
 ## Input Schemas (`DATA_DIR`)
 
 Every dataset directory must contain four files:
