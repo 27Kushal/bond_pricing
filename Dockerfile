@@ -13,6 +13,7 @@ RUN pip install --no-cache-dir -r requirements.lock
 COPY pyproject.toml README.md ./
 COPY src ./src
 COPY data ./data
+COPY scripts ./scripts
 
 CMD ["python", "-m", "bondengine.cli", "--data-dir", "data/sample"]
 
