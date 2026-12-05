@@ -1,19 +1,22 @@
+DOCKER_PATH := $(PATH):/Applications/Docker.app/Contents/Resources/bin
+DOCKER := $(shell PATH="$(DOCKER_PATH)" command -v docker)
+
 IMAGE_RUNTIME := bondengine:runtime
 IMAGE_TEST := bondengine:test
 
 .PHONY: build build-test run test local-run clean
 
 build:
-	docker build --target runtime -t $(IMAGE_RUNTIME) .
+	PATH="$(DOCKER_PATH)" $(DOCKER) build --target runtime -t $(IMAGE_RUNTIME) .
 
 build-test:
-	docker build --target test -t $(IMAGE_TEST) .
+	PATH="$(DOCKER_PATH)" $(DOCKER) build --target test -t $(IMAGE_TEST) .
 
 run: build
-	docker run --rm $(IMAGE_RUNTIME)
+	PATH="$(DOCKER_PATH)" $(DOCKER) run --rm $(IMAGE_RUNTIME)
 
 test: build-test
-	docker run --rm $(IMAGE_TEST)
+	PATH="$(DOCKER_PATH)" $(DOCKER) run --rm $(IMAGE_TEST)
 
 local-run:
 	PYTHONPATH=src python3 -m bondengine.cli --data-dir data/sample
