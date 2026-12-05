@@ -2,7 +2,7 @@
 
 ## Tools Used
 - **Antigravity** (Google Gemini): code implementation, testing, verification, and documentation.
-- **Claude**: prompt formulation and plan review.
+- **Claude**: prompt formulation and plan/report review.
 
 ## Logged Mistakes, Detection, and Fixes
 
@@ -29,3 +29,8 @@
    - **Cause**: `test_risk_amortizing_coupon_date_and_between_coupon_fd` used `h = 1e-6` for the second-order central difference `(P(y+h) - 2P(y) + P(y-h)) / h^2`, losing ~12 digits of float64 precision (`ulp(100) / 1e-12`) and introducing `~2.9e-4` numerical noise.
    - **How found**: `pytest` failed on `1.1068455... != 1.1071388...` at negative yield `-0.015`.
    - **Fix**: Used `h = 1e-4` (`~eps^(1/4)`) for the second-order convexity difference while tightening the assertion to `rel=1e-6, abs=1e-6`.
+
+6. **Hypothesis 6.168.5 `TreeNode` crash in local Python 3.10.0 `.venv`**
+   - **Cause**: Similar to `pytest 9.2.0`, `hypothesis 6.168.5` uses `@dataclass(slots=True)` on `TreeNode` triggering Python 3.10.0's `dataclasses` slot-initialization bug (`AttributeError: 'TreeNode' object has no attribute 'is_exhausted'`).
+   - **How found**: Running `.venv/bin/pytest` failed on all 3 Hypothesis tests in `tests/test_invariants.py`, whereas Docker `make test` (`Python 3.12.16`) passed 67/67.
+   - **Fix**: Logged environment constraint (Docker target uses `Python 3.12.16`; local `.venv` non-Hypothesis tests run on Python 3.10.0, full suite verified via `make test` in Docker).
