@@ -28,10 +28,12 @@ from enum import Enum
 import math
 from typing import Sequence
 
+import numpy as np
+
 from bondengine.calendar import BusinessDayConvention, HolidayCalendar
 from bondengine.cashflows import BondSpec, BondType, CashFlow, build_cashflows
 from bondengine.daycount import DayCountConvention, parse_day_count, year_fraction
-from bondengine.pricing import accrued_interest
+from bondengine.pricing import BatchPricingResult, accrued_interest
 
 
 class InterpolationMethod(str, Enum):
@@ -257,6 +259,66 @@ class ZeroCurve:
         df = self.discount_factor_at_time(t)
         return -math.log(df) / t
 
+    def discount_factors_at_times(self, t_arr: np.ndarray) -> np.ndarray:
+        """Vectorized discount factor evaluation for a NumPy array of curve times >= 0."""
+        t = np.asarray(t_arr, dtype=np.float64)
+        if not np.all(np.isfinite(t)) or np.any(t < 0.0):
+            raise ValueError("All curve query times must be finite and >= 0")
+
+        out = np.ones_like(t, dtype=np.float64)
+        nz_mask = t > 0.0
+        if not np.any(nz_mask):
+            return out
+
+        times_np = np.asarray(self.node_times, dtype=np.float64)
+        dfs_np = np.asarray(self.discount_factors, dtype=np.float64)
+        log_dfs_np = np.log(dfs_np)
+
+        t1 = times_np[0]
+        tn = times_np[-1]
+
+        short_mask = (t > 0.0) & (t < t1)
+        if np.any(short_mask):
+            if self.short_end == ExtrapolationMethod.RAISE:
+                raise ValueError(
+                    f"Time {float(np.min(t[short_mask])):.6f} is before first node {t1:.6f} and short_end=RAISE"
+                )
+            out[short_mask] = np.exp((t[short_mask] / t1) * log_dfs_np[0])
+
+        long_mask = t > tn
+        if np.any(long_mask):
+            if self.extrapolation == ExtrapolationMethod.RAISE:
+                raise ValueError(
+                    f"Time {float(np.max(t[long_mask])):.6f} exceeds last curve node {tn:.6f} and extrapolation=RAISE"
+                )
+            if self.extrapolation == ExtrapolationMethod.FLAT_ZERO or len(times_np) == 1:
+                z_last = -log_dfs_np[-1] / tn
+                out[long_mask] = np.exp(-z_last * t[long_mask])
+            else:
+                fwd = -(log_dfs_np[-1] - log_dfs_np[-2]) / (tn - times_np[-2])
+                out[long_mask] = dfs_np[-1] * np.exp(-fwd * (t[long_mask] - tn))
+
+        mid_mask = (t >= t1) & (t <= tn)
+        if np.any(mid_mask):
+            t_mid = t[mid_mask]
+            if len(times_np) == 1:
+                out[mid_mask] = dfs_np[0]
+            else:
+                idx = np.searchsorted(times_np, t_mid, side="right") - 1
+                idx = np.clip(idx, 0, len(times_np) - 2)
+                t_lo = times_np[idx]
+                t_hi = times_np[idx + 1]
+                w = (t_mid - t_lo) / (t_hi - t_lo)
+                if self.interpolation == InterpolationMethod.LOG_LINEAR_DF:
+                    log_df = (1.0 - w) * log_dfs_np[idx] + w * log_dfs_np[idx + 1]
+                    out[mid_mask] = np.exp(log_df)
+                else:
+                    z_lo = -log_dfs_np[idx] / t_lo
+                    z_hi = -log_dfs_np[idx + 1] / t_hi
+                    z_t = (1.0 - w) * z_lo + w * z_hi
+                    out[mid_mask] = np.exp(-z_t * t_mid)
+        return out
+
 
 def bootstrap_curve(
     quotes: Sequence[DepositQuote | BondQuote],
@@ -425,3 +487,68 @@ def price_bond_on_curve(
         "accrued_amount": accrued_amount,
         "current_outstanding": current_outstanding,
     }
+
+
+def price_batch_on_curve(
+    bonds: Sequence[BondSpec],
+    settlement_dates: Sequence[date],
+    curve: ZeroCurve,
+    calendar: HolidayCalendar | None = None,
+) -> BatchPricingResult:
+    """Vectorized batch valuation of N bonds against a ZeroCurve."""
+    if len(bonds) != len(settlement_dates):
+        raise ValueError(
+            f"bonds length ({len(bonds)}) != settlement_dates length ({len(settlement_dates)})"
+        )
+    if not bonds:
+        raise ValueError("Batch input must contain at least one bond")
+
+    active_lists: list[list[CashFlow]] = []
+    accrued_amts = np.empty(len(bonds), dtype=np.float64)
+    outstandings = np.empty(len(bonds), dtype=np.float64)
+    settle_times = np.empty(len(bonds), dtype=np.float64)
+
+    for i, (bond, sett) in enumerate(zip(bonds, settlement_dates)):
+        if sett < bond.issue_date:
+            raise ValueError(f"{bond.bond_id}: settlement_date ({sett}) < issue_date ({bond.issue_date})")
+        if sett < curve.anchor_date:
+            raise ValueError(f"{bond.bond_id}: settlement_date ({sett}) < curve.anchor_date ({curve.anchor_date})")
+        cfs = build_cashflows(bond, calendar=calendar)
+        if sett >= cfs[-1].accrual_end:
+            raise ValueError(f"{bond.bond_id}: settlement_date ({sett}) >= final accrual_end")
+        active = [cf for cf in cfs if cf.accrual_end > sett]
+        active_lists.append(active)
+        cur_out = active[0].outstanding_notional
+        outstandings[i] = cur_out
+        ai_100 = accrued_interest(bond, sett, calendar=calendar)
+        accrued_amts[i] = ai_100 * (cur_out / 100.0)
+        settle_times[i] = curve.time_from_date(sett)
+
+    n = len(bonds)
+    max_m = max(len(a) for a in active_lists)
+    cf_times = np.zeros((n, max_m), dtype=np.float64)
+    cf_amts = np.zeros((n, max_m), dtype=np.float64)
+    mask = np.zeros((n, max_m), dtype=np.float64)
+
+    for i, active in enumerate(active_lists):
+        for j, cf in enumerate(active):
+            cf_times[i, j] = curve.time_from_date(cf.accrual_end)
+            cf_amts[i, j] = cf.total_amount
+            mask[i, j] = 1.0
+
+    df_settles = curve.discount_factors_at_times(settle_times)
+    df_cfs = curve.discount_factors_at_times(cf_times) * mask
+    dirty_pv = np.sum(cf_amts * (df_cfs / df_settles[:, None]), axis=1)
+    clean_pv = dirty_pv - accrued_amts
+    scale = 100.0 / outstandings
+
+    return BatchPricingResult(
+        bond_ids=tuple(b.bond_id for b in bonds),
+        clean_price=clean_pv * scale,
+        dirty_price=dirty_pv * scale,
+        accrued_interest=accrued_amts * scale,
+        clean_pv=clean_pv,
+        dirty_pv=dirty_pv,
+        accrued_amount=accrued_amts,
+        current_outstanding=outstandings,
+    )

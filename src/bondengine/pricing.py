@@ -20,6 +20,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 import math
+from typing import Sequence
+
+import numpy as np
 
 from bondengine.calendar import HolidayCalendar
 from bondengine.cashflows import BondSpec, BondType, CashFlow, build_cashflows
@@ -277,4 +280,154 @@ def yield_from_price(
     raise ValueError(
         f"Yield solver failed to converge within {max_iter} iterations for {bond.bond_id} "
         f"(price={price}, bracket=[{low}, {high}])"
+    )
+
+
+@dataclass(frozen=True)
+class BatchScheduleMatrix:
+    """Contiguous float64 NumPy matrices for vectorized N-bond pricing and risk."""
+
+    bond_ids: tuple[str, ...]
+    amounts: np.ndarray  # (N, M)
+    exponents: np.ndarray  # (N, M)
+    mask: np.ndarray  # (N, M) float64 in {0.0, 1.0}
+    frequencies: np.ndarray  # (N,)
+    accrued_amounts: np.ndarray  # (N,)
+    current_outstandings: np.ndarray  # (N,)
+
+
+@dataclass(frozen=True)
+class BatchPricingResult:
+    """Vectorized valuation outputs aligned with input bond order."""
+
+    bond_ids: tuple[str, ...]
+    clean_price: np.ndarray
+    dirty_price: np.ndarray
+    accrued_interest: np.ndarray
+    clean_pv: np.ndarray
+    dirty_pv: np.ndarray
+    accrued_amount: np.ndarray
+    current_outstanding: np.ndarray
+
+
+def prepare_batch(
+    bonds: Sequence[BondSpec],
+    settlement_dates: Sequence[date],
+    calendar: HolidayCalendar | None = None,
+) -> BatchScheduleMatrix:
+    """Pad N bond cash-flow schedules into contiguous (N, M) NumPy arrays."""
+    if len(bonds) != len(settlement_dates):
+        raise ValueError(
+            f"bonds length ({len(bonds)}) != settlement_dates length ({len(settlement_dates)})"
+        )
+    if not bonds:
+        raise ValueError("Batch input must contain at least one bond")
+
+    schedules = [
+        _prepare_discount_schedule(b, s, calendar=calendar)
+        for b, s in zip(bonds, settlement_dates)
+    ]
+    n = len(schedules)
+    max_m = max(len(s.amounts) for s in schedules)
+
+    amounts = np.zeros((n, max_m), dtype=np.float64)
+    exponents = np.zeros((n, max_m), dtype=np.float64)
+    mask = np.zeros((n, max_m), dtype=np.float64)
+    freqs = np.empty(n, dtype=np.float64)
+    accrued = np.empty(n, dtype=np.float64)
+    outstandings = np.empty(n, dtype=np.float64)
+
+    for i, s in enumerate(schedules):
+        m = len(s.amounts)
+        amounts[i, :m] = s.amounts
+        exponents[i, :m] = s.exponents
+        mask[i, :m] = 1.0
+        freqs[i] = float(s.frequency)
+        accrued[i] = s.accrued_amount
+        outstandings[i] = s.current_outstanding
+
+    return BatchScheduleMatrix(
+        bond_ids=tuple(b.bond_id for b in bonds),
+        amounts=amounts,
+        exponents=exponents,
+        mask=mask,
+        frequencies=freqs,
+        accrued_amounts=accrued,
+        current_outstandings=outstandings,
+    )
+
+
+def price_batch_from_yield_matrix(
+    batch: BatchScheduleMatrix,
+    yields: Sequence[float] | np.ndarray,
+) -> BatchPricingResult:
+    """Vectorized NumPy valuation of a pre-packed BatchScheduleMatrix."""
+    y_arr = np.asarray(yields, dtype=np.float64)
+    if y_arr.shape != (len(batch.bond_ids),):
+        raise ValueError(
+            f"yields shape {y_arr.shape} does not match bond count ({len(batch.bond_ids)},)"
+        )
+    if not np.all(np.isfinite(y_arr)):
+        raise ValueError("All yields must be finite")
+    if np.any(y_arr <= -batch.frequencies):
+        raise ValueError("All yields must satisfy y > -frequency")
+
+    log_bases = np.log1p(y_arr / batch.frequencies)[:, None]
+    neg_log_dfs = -batch.exponents * log_bases * batch.mask
+    if np.any(neg_log_dfs > 650.0):
+        raise OverflowError("Discount factor overflows float64 in batch pricing")
+
+    dfs = np.exp(neg_log_dfs) * batch.mask
+    dirty_pv = np.sum(batch.amounts * dfs, axis=1)
+    clean_pv = dirty_pv - batch.accrued_amounts
+    scale = 100.0 / batch.current_outstandings
+    return BatchPricingResult(
+        bond_ids=batch.bond_ids,
+        clean_price=clean_pv * scale,
+        dirty_price=dirty_pv * scale,
+        accrued_interest=batch.accrued_amounts * scale,
+        clean_pv=clean_pv,
+        dirty_pv=dirty_pv,
+        accrued_amount=batch.accrued_amounts,
+        current_outstanding=batch.current_outstandings,
+    )
+
+
+def price_batch_from_yield(
+    bonds: Sequence[BondSpec],
+    settlement_dates: Sequence[date],
+    yields: Sequence[float] | np.ndarray,
+    calendar: HolidayCalendar | None = None,
+) -> BatchPricingResult:
+    """Vectorized batch pricing for N bonds from annualized yields."""
+    batch = prepare_batch(bonds, settlement_dates, calendar=calendar)
+    return price_batch_from_yield_matrix(batch, yields)
+
+
+def yield_batch_from_price(
+    bonds: Sequence[BondSpec],
+    settlement_dates: Sequence[date],
+    prices: Sequence[float],
+    *,
+    is_clean: bool = True,
+    calendar: HolidayCalendar | None = None,
+    max_iter: int = 100,
+) -> np.ndarray:
+    """Solve yields for N bonds.
+
+    Note: yield solving is **not** vectorized; it calls scalar ``yield_from_price``
+    per bond because safeguarded Newton-bisection branches independently per bond.
+    """
+    if not (len(bonds) == len(settlement_dates) == len(prices)):
+        raise ValueError("bonds, settlement_dates, and prices must have equal length")
+    if not bonds:
+        raise ValueError("Batch input must contain at least one bond")
+    return np.array(
+        [
+            yield_from_price(
+                b, s, float(p), is_clean=is_clean, calendar=calendar, max_iter=max_iter
+            )
+            for b, s, p in zip(bonds, settlement_dates, prices)
+        ],
+        dtype=np.float64,
     )

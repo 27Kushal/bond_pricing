@@ -17,10 +17,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 import math
+from typing import Sequence
+
+import numpy as np
 
 from bondengine.calendar import HolidayCalendar
 from bondengine.cashflows import BondSpec
-from bondengine.pricing import _prepare_discount_schedule
+from bondengine.pricing import (
+    BatchScheduleMatrix,
+    _prepare_discount_schedule,
+    prepare_batch,
+)
 
 
 @dataclass(frozen=True)
@@ -94,3 +101,76 @@ def bond_risk(
         dv01=dv01,
         dv01_pv=dv01_pv,
     )
+
+
+@dataclass(frozen=True)
+class BatchRiskResult:
+    """Vectorized duration, convexity, and DV01 metrics for N bonds."""
+
+    bond_ids: tuple[str, ...]
+    macaulay_duration: np.ndarray
+    modified_duration: np.ndarray
+    convexity: np.ndarray
+    dv01: np.ndarray
+    dv01_pv: np.ndarray
+
+
+def risk_batch_from_matrix(
+    batch: BatchScheduleMatrix,
+    yields: Sequence[float] | np.ndarray,
+) -> BatchRiskResult:
+    """Vectorized NumPy risk metrics from a pre-packed BatchScheduleMatrix."""
+    y_arr = np.asarray(yields, dtype=np.float64)
+    if y_arr.shape != (len(batch.bond_ids),):
+        raise ValueError(
+            f"yields shape {y_arr.shape} does not match bond count ({len(batch.bond_ids)},)"
+        )
+    if not np.all(np.isfinite(y_arr)):
+        raise ValueError("All yields must be finite")
+    if np.any(y_arr <= -batch.frequencies):
+        raise ValueError("All yields must satisfy y > -frequency")
+
+    log_bases = np.log1p(y_arr / batch.frequencies)[:, None]
+    neg_log_dfs = -batch.exponents * log_bases * batch.mask
+    if np.any(neg_log_dfs > 650.0):
+        raise OverflowError("Discount factor overflows float64 in batch risk")
+
+    dfs = np.exp(neg_log_dfs) * batch.mask
+    pvs = batch.amounts * dfs
+    dirty_pv = np.sum(pvs, axis=1)
+    if np.any(dirty_pv <= 0.0):
+        raise ValueError("Dirty PV must be > 0 for all bonds in batch risk")
+
+    inv_freqs = (1.0 / batch.frequencies)[:, None]
+    t_mat = batch.exponents * inv_freqs
+    weighted_t = np.sum(t_mat * pvs, axis=1)
+    weighted_t2 = np.sum(t_mat * (t_mat + inv_freqs) * pvs, axis=1)
+
+    bases = 1.0 + y_arr / batch.frequencies
+    mac_dur = weighted_t / dirty_pv
+    mod_dur = mac_dur / bases
+    convexity = weighted_t2 / (dirty_pv * bases * bases)
+
+    dirty_price = dirty_pv * (100.0 / batch.current_outstandings)
+    dv01_pv = mod_dur * dirty_pv * 1e-4
+    dv01 = mod_dur * dirty_price * 1e-4
+
+    return BatchRiskResult(
+        bond_ids=batch.bond_ids,
+        macaulay_duration=mac_dur,
+        modified_duration=mod_dur,
+        convexity=convexity,
+        dv01=dv01,
+        dv01_pv=dv01_pv,
+    )
+
+
+def risk_batch(
+    bonds: Sequence[BondSpec],
+    settlement_dates: Sequence[date],
+    yields: Sequence[float] | np.ndarray,
+    calendar: HolidayCalendar | None = None,
+) -> BatchRiskResult:
+    """Vectorized batch duration, convexity, and DV01 for N bonds."""
+    batch = prepare_batch(bonds, settlement_dates, calendar=calendar)
+    return risk_batch_from_matrix(batch, yields)
