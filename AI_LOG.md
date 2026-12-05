@@ -14,3 +14,13 @@
    - **Cause**: `generate_schedule` always adjusted `accrual_start`/`accrual_end` while storing unadjusted dates in `reference_periods`. When a holiday/weekend roll shifted `accrual_start` or `accrual_end` outside the unadjusted reference interval (e.g., `2026-01-30..2026-04-29` vs `2026-01-31..2026-04-30`), `_act_act_icma` rejected the interval as uncovered.
    - **How found**: QuantLib (`QuantLib 1.44`) schedule + `ActualActual.ISMA` cross-check on `2026-01-31..2026-07-31` (`MODIFIED_FOLLOWING`, holiday `2026-04-30`), where QuantLib returned `0.25` and our call raised `ValueError` (`covered 88 of 89 days`).
    - **Fix**: Added explicit `adjust_accrual: bool = False` in `generate_schedule`: default keeps `accrual_start`/`accrual_end` and `reference_periods` unadjusted (only `payment_date` is adjusted); when `adjust_accrual=True`, accrual dates and all quasi-coupon `reference_periods` boundaries are adjusted consistently from the same calendar/conventions so long-stub quasi-coupon periods remain contiguous with no gaps or overlaps. Also added an explicit contiguity assertion in `_act_act_icma`.
+
+3. **GNU Make `docker` binary & credential helper `PATH` resolution**
+   - **Cause**: `export PATH := $(PATH):/Applications/Docker.app/Contents/Resources/bin` in `Makefile` did not propagate into Make's recipe command resolution when `docker` was not symlinked in `/usr/local/bin`, causing `make: docker: No such file or directory`.
+   - **How found**: Running `make test` failed on `docker build`.
+   - **Fix**: Resolved `DOCKER := $(shell PATH="$(DOCKER_PATH)" command -v docker)` and passed `PATH="$(DOCKER_PATH)"` inline to recipe invocations.
+
+4. **Test date setup in 31st-date remaining-fraction test**
+   - **Cause**: `test_remaining_fraction_30_360_31st_and_month_end_never_negative` initially used `maturity_date=2026-07-30` with `issue_date=2026-01-29`, which placed a 1-day backward stub `(2026-01-29, 2026-01-30)` before `settlement=2026-01-31` (`2026-07-30 - 6M = 2026-01-30 > 2026-01-29`), landing settlement in period 1 instead of the intended 31st-date stub.
+   - **How found**: `pytest` failed on `accrued_interest == 0.0` instead of `2/360 * 8`.
+   - **Fix**: Updated test maturity date to `2026-07-25` so period 0 is `(2026-01-29, 2026-04-25)` and verified `tau_rem = 84/360 != yf(2026-01-31, 2026-04-25) = 85/360`.
