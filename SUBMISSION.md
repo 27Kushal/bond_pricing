@@ -3,15 +3,18 @@
 - **Candidate Name:** `[Candidate Name]`
 - **Institution & Roll Identifier:** `[Institution & Roll Identifier]`
 - **Repository:** https://github.com/27Kushal/bond_pricing
-- **Target Code Commit SHA:** `35da4a9ba5ce88145a778dfe68bcc0f4d92df0d8` (`35da4a9`)
+- **Target Code Commit SHA:** `fd42d03ba03f47ccfdca666f7c862558cefd2aa1` (`fd42d03`)
 
 ## 1. Problem Definition
-Fixed-income pricing requires deterministic calendars, stubs, day-count fractions, curve bootstrapping, risk sensitivities, demand elasticity, and batch valuation. Silent approximations around month-end rules, accrued interest, or extrapolation corrupt valuations and hedge ratios.
+Fixed-income pricing requires deterministic calendars, stubs, day counts, curve bootstrapping, risk sensitivities, elasticity, and batch valuation. Silent approximations around month-end rules, accrued interest, or extrapolation corrupt prices and hedge ratios.
 
 ## 2. Solution Approach & Use Case
-**User workflow:** An analyst prepares four files (`holidays.json`, `curve_quotes.csv`, `bonds.csv`, `demand.csv`) and runs `make run DATA_DIR=/path` (or `make run` on sample data). The engine validates inputs, bootstraps a zero curve, prices every bond at input yield and off the curve, computes risk and demand elasticity, and emits deterministic JSON.
+**User workflow:**
+1. Prepare `holidays.json`, `curve_quotes.csv`, `bonds.csv`, and `demand.csv` in a directory.
+2. Run `make run DATA_DIR=/path` (or `make run` on sample data; plain `docker` commands in `README.md`).
+3. CLI validates rows, bootstraps the curve, prices bonds at yield and off the curve, computes risk and elasticity, and outputs JSON.
 
-**Trade-offs:** Pure Python + NumPy (`numpy==2.2.6`) at runtime—with no QuantLib at runtime (QuantLib is test-only)—yields a minimal runtime image (`16.30s` `--no-cache` build+run with base image cached locally; `39.60s` with initial base pull) and full control over Bond Basis `30/360` and ICMA stub rules.
+**Decision trade-offs:** Pure Python + NumPy (`numpy==2.2.6`) at runtime—with no QuantLib at runtime (test-only)—keeps the image minimal (`10.79s` `--no-cache` build+run, base image cached locally) and preserves Bond Basis `30/360` and ICMA stub control.
 
 ## 3. User Interface Design
 `python -m bondengine.cli --data-dir <dir> [--interpolation LOG_LINEAR_DF|LINEAR_ZERO] [--extrapolation RAISE|FLAT_FORWARD|FLAT_ZERO]`. Bad rows raise `InputValidationError` naming `<file> row <N> field '<name>': <reason>` on `stderr` and exit `1`.
@@ -23,7 +26,7 @@ Fixed-income pricing requires deterministic calendars, stubs, day-count fraction
 - **Curve, risk & elasticity:** `bootstrap_curve` solves each node $DF_k > 0$ against dirty price (`clean + accrued`), allowing negative rates. Risk uses Macaulay time $u/f$, analytical convexity, and positive `DV01 = D_Mod * Dirty * 1e-4`. Elasticity reports log-log OLS, arc elasticity, `R^2`, RMSE, observation count, and warnings for upward-sloping or noisy data.
 
 ## 5. Invariants, Concurrency & Edge Conditions
-All 68 tests pass in Docker (`Python 3.12.16` on native `aarch64` in `1.59s`, and emulated `linux/amd64` in `25.49s`), covering Hypothesis properties, finite-difference risk, 10k-bond stress, and QuantLib cross-checks (`abs=1e-10`–`1e-12`): par=100 when $f \alpha_i = 1$ (regular `Act/Act ICMA`, non-Feb-EOM `30/360`/`30E/360`; Feb EOM `30/360` prices at `99.999069` and `30E/360` at `99.999765` on `2024-02-29..2026-08-31` at 6%), monotonic price/yield, round-trip `< 1e-9`, `dirty = clean + accrued`, curve repricing, batch-vs-scalar parity (`abs=1e-10`), and rejection of invalid inputs (`extrapolation=RAISE` default). Determinism was verified on the tested platforms; thread safety was not tested. Limitations: accrual-date discounting; `Act/360`/`Act/365F` and Feb EOM `30/360`/`30E/360` par bonds do not price at 100; on `adjust_accrual=True` `LONG_FIRST`, QuantLib `ActualActual.ISMA` differs on the broken quasi-coupon start (`2025-09-16` vs our `2025-09-15`).
+All 68 tests pass in Docker (`Python 3.12.16` on native `aarch64` in `1.54s`–`1.59s`, and emulated `linux/amd64` in `25.49s`), covering Hypothesis properties, finite-difference risk, 10k-bond stress, and QuantLib cross-checks (`abs=1e-10`–`1e-12`): par=100 when $f \alpha_i = 1$ (regular `Act/Act ICMA`, non-Feb-EOM `30/360`/`30E/360`; Feb EOM `30/360` prices at `99.999069` and `30E/360` at `99.999765` on `2024-02-29..2026-08-31` at 6%), monotonic price/yield, round-trip `< 1e-9`, `dirty = clean + accrued`, curve repricing, batch-vs-scalar parity (`abs=1e-10`), and rejection of invalid inputs (`extrapolation=RAISE` default). Determinism was verified on the tested platforms; thread safety was not tested. Limitations: accrual-date discounting; `Act/360`/`Act/365F` and Feb EOM `30/360`/`30E/360` par bonds do not price at 100; on `adjust_accrual=True` `LONG_FIRST`, QuantLib `ActualActual.ISMA` differs on the broken quasi-coupon start (`2025-09-16` vs our `2025-09-15`).
 
 ## 6. Empirical Benchmarks
 Measured in native `aarch64` Docker (`python:3.12-slim@sha256:5b5fe805...`, Python 3.12.16, NumPy 2.2.6, 10 CPUs, `memory_max=max`, `cpu_max=max 100000`) via `make bench` on 2–10y Fixed/Zero/Amortizing portfolios (`M=40`). End-to-end cold batch is slower than cold scalar (`0.83x–0.95x`) because Python schedule packing dominates (`~98.8%–99.8%` of cold batch time). When repricing pre-packed schedules (excluding schedule construction on both sides), NumPy achieves `2.90x–4.20x` speedup:
@@ -40,5 +43,5 @@ Pre-packed array price+risk reaches `1.81M/s` (`5.51ms` at 10k). `yield_batch_fr
 At 500k bonds, Python `datetime.date` schedule packing makes single-shot cold batch `0.83x` vs scalar, and scalar yield solving scales linearly. **Remedy:** pre-pack `BatchScheduleMatrix` once across scenario shocks, vectorize date grids via NumPy `datetime64[D]`, and vectorize Newton-bisection with active masks.
 
 ## 8. AI Assistance Audit Log
-- **Tools used:** Antigravity (Google Gemini) for implementation, testing, and docs; Claude for prompts and plan/report review.
+- **Tools used:** Antigravity (`Google Gemini 4 High`) for implementation, testing, and docs; `Claude` for prompts and plan/report review.
 - **Recorded flaw (`AI_LOG.md` #2):** `generate_schedule` originally adjusted `accrual_start`/`accrual_end` while leaving `reference_periods` unadjusted; QuantLib caught a `ValueError` (`covered 88 of 89 days` on `2026-01-30..2026-04-29`). **Fix:** added `adjust_accrual=False` default, consistent reference-period adjustment when `adjust_accrual=True`, and a contiguity check in `_act_act_icma`.
