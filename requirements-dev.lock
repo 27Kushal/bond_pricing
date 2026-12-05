@@ -1,0 +1,8 @@
+-r requirements.lock
+# Pending exact version pins once Docker dev stage / local test env is available:
+# pytest==<TBD>
+# hypothesis==<TBD>
+# QuantLib==<TBD>
+pytest
+hypothesis
+QuantLib
