@@ -51,6 +51,50 @@ def test_par_bond_on_coupon_date_30_360_and_icma() -> None:
             assert res.dirty_price == pytest.approx(100.0, abs=1e-12)
 
 
+def test_par_bond_feb_month_end_eom_behavior() -> None:
+    # Feb month-end EOM schedule: 2024-02-29..2026-08-31 (semi-annual, end_of_month=True)
+    # Periods: (2024-02-29..08-31), (08-31..2025-02-28), (02-28..08-31), (08-31..2026-02-28), (02-28..08-31)
+    # Under Act/Act ICMA, each regular period has alpha_i = 0.5 => par bond prices at exactly 100.0.
+    # Under 30/360 (no Feb adjustment) and 30E/360, Feb 28/29 <-> Aug 31 produces non-0.5 year fractions
+    # (30/360: [182,178,183,178,183]/360; 30E/360: [181,178,182,178,182]/360), so coupon == yield != 100.0.
+    common = dict(
+        bond_type=BondType.FIXED,
+        issue_date=date(2024, 2, 29),
+        maturity_date=date(2026, 8, 31),
+        coupon_rate=0.06,
+        frequency=2,
+        end_of_month=True,
+    )
+    sett = date(2024, 2, 29)
+
+    icma_bond = BondSpec("FEB_EOM_ICMA", day_count=DayCountConvention.ACT_ACT_ICMA, **common)
+    assert price_from_yield(icma_bond, sett, 0.06).clean_price == pytest.approx(100.0, abs=1e-12)
+
+    us_bond = BondSpec("FEB_EOM_30_360", day_count=DayCountConvention.THIRTY_360, **common)
+    us_alphas = [182 / 360, 178 / 360, 183 / 360, 178 / 360, 183 / 360]
+    u = 0.0
+    expected_us = 0.0
+    for idx, a in enumerate(us_alphas):
+        u += 2.0 * a
+        cf = 6.0 * a + (100.0 if idx == 4 else 0.0)
+        expected_us += cf * (1.03 ** (-u))
+    res_us = price_from_yield(us_bond, sett, 0.06)
+    assert res_us.clean_price == pytest.approx(expected_us, abs=1e-12)
+    assert abs(res_us.clean_price - 100.0) > 1e-4
+
+    eu_bond = BondSpec("FEB_EOM_30E_360", day_count=DayCountConvention.THIRTY_E_360, **common)
+    eu_alphas = [181 / 360, 178 / 360, 182 / 360, 178 / 360, 182 / 360]
+    u = 0.0
+    expected_eu = 0.0
+    for idx, a in enumerate(eu_alphas):
+        u += 2.0 * a
+        cf = 6.0 * a + (100.0 if idx == 4 else 0.0)
+        expected_eu += cf * (1.03 ** (-u))
+    res_eu = price_from_yield(eu_bond, sett, 0.06)
+    assert res_eu.clean_price == pytest.approx(expected_eu, abs=1e-12)
+    assert abs(res_eu.clean_price - 100.0) > 1e-4
+
+
 def test_remaining_fraction_30_360_31st_and_month_end_never_negative() -> None:
     # Short first stub period 2026-01-29..2026-04-25 (freq=4, maturity 2026-07-25),
     # settlement=2026-01-31 under 30/360:

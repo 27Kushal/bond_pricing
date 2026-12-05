@@ -7,8 +7,11 @@ Conventions and limitations:
 2. Remaining fraction in the settlement period is computed as
    ``alpha_i0 - year_fraction(accrual_start, settlement_date)`` so it stays consistent
    with accrued interest under 30/360 around 31st and month-end dates.
-3. Under Act/360 and Act/365F, ``frequency * alpha_i != 1.0``, so a bond with
-   ``coupon_rate == yield`` on a coupon date will not price at exactly 100.
+3. Under Act/360 and Act/365F—and under 30/360 (Bond Basis, no Feb adjustment) or
+   30E/360 on February month-end EOM schedules—``frequency * alpha_i != 1.0``, so a
+   bond with ``coupon_rate == yield`` on a coupon date will not price at exactly 100.
+   The par=100 property holds whenever ``frequency * alpha_i == 1.0`` across all
+   remaining periods (regular Act/Act ICMA, and regular non-Feb-EOM 30/360 or 30E/360).
 4. For amortizing bonds, ``clean_price``, ``dirty_price``, and ``accrued_interest``
    are quoted per 100 of **current outstanding principal** at settlement, while
    currency amounts (``clean_pv``, ``dirty_pv``, ``accrued_amount``,

@@ -16,6 +16,8 @@ import numpy as np
 from bondengine.cashflows import BondSpec, BondType, build_cashflows
 from bondengine.daycount import DayCountConvention
 from bondengine.pricing import (
+    _eval_pv_and_deriv,
+    _prepare_discount_schedule,
     prepare_batch,
     price_batch_from_yield,
     price_batch_from_yield_matrix,
@@ -124,12 +126,22 @@ def benchmark_size(n: int, repeats: int, scalar_repeats: int) -> dict[str, objec
         val_price_risk_times.append(t3 - t1)
         e2e_batch_times.append(t4 - t3)
 
-    scalar_times: list[float] = []
+    scalar_e2e_times: list[float] = []
     for _ in range(scalar_repeats):
         t0 = time.perf_counter()
         for b, s, y in zip(bonds, setts, yields):
             _ = price_from_yield(b, s, y)
-        scalar_times.append(time.perf_counter() - t0)
+        scalar_e2e_times.append(time.perf_counter() - t0)
+
+    # Like-for-like scalar repricing baseline excluding schedule construction
+    prepacked_scalar = [_prepare_discount_schedule(b, s) for b, s in zip(bonds, setts)]
+    scalar_prepacked_times: list[float] = []
+    for _ in range(scalar_repeats):
+        t0 = time.perf_counter()
+        for sched, y in zip(prepacked_scalar, yields):
+            dirty_pv, _ = _eval_pv_and_deriv(sched, y)
+            _ = (dirty_pv - sched.accrued_amount) * (100.0 / sched.current_outstanding)
+        scalar_prepacked_times.append(time.perf_counter() - t0)
 
     # Batch yield solving (scalar safeguarded Newton-bisection per bond)
     clean_prices = p_res.clean_price.tolist()
@@ -143,35 +155,42 @@ def benchmark_size(n: int, repeats: int, scalar_repeats: int) -> dict[str, objec
     val_p_s = _stats_ms(val_price_times)
     val_pr_s = _stats_ms(val_price_risk_times)
     e2e_s = _stats_ms(e2e_batch_times)
-    scalar_s = _stats_ms(scalar_times)
+    scalar_e2e_s = _stats_ms(scalar_e2e_times)
+    scalar_pre_s = _stats_ms(scalar_prepacked_times)
     ysolve_s = _stats_ms(yield_solve_times)
 
     return {
         "batch_size": n,
         "max_cashflows_per_bond": int(matrix.amounts.shape[1]),
-        "schedule_pack": pack_s,
-        "array_valuation_price_only": {
-            **val_p_s,
-            "throughput_bonds_per_sec": round(n / (val_p_s["p50_ms"] / 1000.0), 1),
-        },
-        "array_valuation_price_and_risk": {
-            **val_pr_s,
-            "throughput_bonds_per_sec": round(n / (val_pr_s["p50_ms"] / 1000.0), 1),
-        },
-        "end_to_end_batch_price": {
+        "end_to_end_cold_batch_price": {
             **e2e_s,
             "throughput_bonds_per_sec": round(n / (e2e_s["p50_ms"] / 1000.0), 1),
         },
-        "scalar_loop_price": {
-            **scalar_s,
-            "throughput_bonds_per_sec": round(n / (scalar_s["p50_ms"] / 1000.0), 1),
+        "end_to_end_cold_scalar_price": {
+            **scalar_e2e_s,
+            "throughput_bonds_per_sec": round(n / (scalar_e2e_s["p50_ms"] / 1000.0), 1),
+        },
+        "speedup_e2e_cold_batch_vs_scalar": round(scalar_e2e_s["p50_ms"] / e2e_s["p50_ms"], 2),
+        "schedule_pack": pack_s,
+        "prepacked_array_reprice_only": {
+            **val_p_s,
+            "throughput_bonds_per_sec": round(n / (val_p_s["p50_ms"] / 1000.0), 1),
+        },
+        "prepacked_scalar_reprice_only": {
+            **scalar_pre_s,
+            "throughput_bonds_per_sec": round(n / (scalar_pre_s["p50_ms"] / 1000.0), 1),
+        },
+        "speedup_prepacked_array_vs_prepacked_scalar": round(
+            scalar_pre_s["p50_ms"] / val_p_s["p50_ms"], 2
+        ),
+        "prepacked_array_price_and_risk": {
+            **val_pr_s,
+            "throughput_bonds_per_sec": round(n / (val_pr_s["p50_ms"] / 1000.0), 1),
         },
         "batch_yield_solve_scalar_loop": {
             **ysolve_s,
             "throughput_bonds_per_sec": round(n / (ysolve_s["p50_ms"] / 1000.0), 1),
         },
-        "speedup_array_only_vs_scalar": round(scalar_s["p50_ms"] / val_p_s["p50_ms"], 2),
-        "speedup_e2e_batch_vs_scalar": round(scalar_s["p50_ms"] / e2e_s["p50_ms"], 2),
     }
 
 

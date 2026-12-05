@@ -8,7 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements.lock .
-RUN pip install --no-cache-dir -r requirements.lock
+RUN pip install --no-cache-dir --retries 5 --timeout 120 -r requirements.lock
 
 COPY pyproject.toml README.md ./
 COPY src ./src
@@ -20,7 +20,7 @@ CMD ["python", "-m", "bondengine.cli", "--data-dir", "data/sample"]
 FROM runtime AS test
 
 COPY requirements-dev.lock .
-RUN pip install --no-cache-dir -r requirements-dev.lock
+RUN pip install --no-cache-dir --retries 5 --timeout 120 -r requirements-dev.lock
 
 COPY tests ./tests
 

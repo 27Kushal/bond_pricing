@@ -33,12 +33,14 @@ _FREQS = st.sampled_from([1, 2, 4])
     years=st.integers(min_value=1, max_value=10),
     cpn=st.floats(min_value=0.005, max_value=0.15, allow_nan=False, allow_infinity=False),
     coupon_step=st.integers(min_value=0, max_value=9),
+    day_of_month=st.integers(min_value=1, max_value=28),
 )
 def test_invariant_par_bond_on_coupon_date_prices_at_100(
-    dc: DayCountConvention, freq: int, years: int, cpn: float, coupon_step: int
+    dc: DayCountConvention, freq: int, years: int, cpn: float, coupon_step: int, day_of_month: int
 ) -> None:
-    issue = date(2026, 1, 15)
-    maturity = date(2026 + years, 1, 15)
+    """Par=100 holds when frequency * alpha_i == 1.0 (regular non-Feb-EOM 30/360, 30E/360, Act/Act ICMA)."""
+    issue = date(2026, 1, day_of_month)
+    maturity = date(2026 + years, 1, day_of_month)
     bond = BondSpec(
         "PAR_INV",
         BondType.FIXED,
