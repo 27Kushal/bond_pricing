@@ -24,3 +24,8 @@
    - **Cause**: `test_remaining_fraction_30_360_31st_and_month_end_never_negative` initially used `maturity_date=2026-07-30` with `issue_date=2026-01-29`, which placed a 1-day backward stub `(2026-01-29, 2026-01-30)` before `settlement=2026-01-31` (`2026-07-30 - 6M = 2026-01-30 > 2026-01-29`), landing settlement in period 1 instead of the intended 31st-date stub.
    - **How found**: `pytest` failed on `accrued_interest == 0.0` instead of `2/360 * 8`.
    - **Fix**: Updated test maturity date to `2026-07-25` so period 0 is `(2026-01-29, 2026-04-25)` and verified `tau_rem = 84/360 != yf(2026-01-31, 2026-04-25) = 85/360`.
+
+5. **Finite-difference step size cancellation in convexity test**
+   - **Cause**: `test_risk_amortizing_coupon_date_and_between_coupon_fd` used `h = 1e-6` for the second-order central difference `(P(y+h) - 2P(y) + P(y-h)) / h^2`, losing ~12 digits of float64 precision (`ulp(100) / 1e-12`) and introducing `~2.9e-4` numerical noise.
+   - **How found**: `pytest` failed on `1.1068455... != 1.1071388...` at negative yield `-0.015`.
+   - **Fix**: Used `h = 1e-4` (`~eps^(1/4)`) for the second-order convexity difference while tightening the assertion to `rel=1e-6, abs=1e-6`.
