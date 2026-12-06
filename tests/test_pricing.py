@@ -252,14 +252,43 @@ def test_solver_long_bond_overflow_safety_and_error_cases() -> None:
         -0.02, abs=1e-10
     )
 
-    with pytest.raises(ValueError, match="Cannot bracket target price"):
+    with pytest.raises(ValueError, match="LONG_50Y: cannot bracket target price"):
         yield_from_price(long_50y, date(2026, 1, 15), 1e300)
 
-    with pytest.raises(ValueError, match="Price must be finite and > 0"):
+    with pytest.raises(ValueError, match="LONG_50Y: price must be finite and > 0"):
         yield_from_price(long_50y, date(2026, 1, 15), 0.0)
 
-    with pytest.raises(ValueError, match="must be < final accrual_end"):
+    with pytest.raises(ValueError, match="LONG_50Y: settlement_date.*must be < final accrual_end"):
         price_from_yield(long_50y, date(2076, 1, 15), 0.04)
 
-    with pytest.raises(ValueError, match="must be >= issue_date"):
+    with pytest.raises(ValueError, match="LONG_50Y: settlement_date.*must be >= issue_date"):
         price_from_yield(long_50y, date(2026, 1, 14), 0.04)
+
+    with pytest.raises(OverflowError, match="LONG_50Y: discount factor overflows"):
+        price_from_yield(long_50y, date(2026, 1, 15), -1.9999999)
+
+    from bondengine.pricing import price_batch_from_yield
+    from bondengine.risk import bond_risk
+
+    with pytest.raises(OverflowError, match="LONG_50Y: discount factor overflows"):
+        price_batch_from_yield([long_50y], [date(2026, 1, 15)], [-1.9999999])
+
+    with pytest.raises(ValueError, match="LONG_50Y: yield .* must be > -frequency"):
+        bond_risk(long_50y, date(2026, 1, 15), -2.0)
+
+    # Regression for premium bond round-trip accuracy < 1e-9 (AI_LOG #8)
+    prem = BondSpec(
+        "PREM_ROUNDTRIP",
+        BondType.FIXED,
+        date(2026, 1, 15),
+        date(2029, 1, 15),
+        notional=1000.0,
+        coupon_rate=0.099609375,
+        frequency=1,
+        day_count=DayCountConvention.THIRTY_360,
+    )
+    p_prem = price_from_yield(prem, date(2026, 1, 15), 0.0)
+    y_prem = yield_from_price(prem, date(2026, 1, 15), p_prem.clean_price)
+    assert price_from_yield(prem, date(2026, 1, 15), y_prem).clean_price == pytest.approx(
+        p_prem.clean_price, abs=1e-11
+    )

@@ -8,6 +8,7 @@ All primary targets execute inside Docker using a digest-pinned `python:3.12-sli
 
 - `make run` — build minimal runtime image and run CLI on `data/sample`
 - `make run DATA_DIR=/abs/or/rel/path` — mount an external unseen dataset read-only and run CLI on it
+- `make run ARGS="--extrapolation FLAT_FORWARD"` — pass extra CLI flags (e.g., `--interpolation`, `--extrapolation`)
 - `make test` — build `test` stage (with pinned `pytest`, `hypothesis`, `QuantLib`) and run full test suite
 - `make bench` — run reproducible performance benchmarks inside the runtime container (`aarch64` native)
 - `make local-run` — run locally with `PYTHONPATH=src python3 -m bondengine.cli`
@@ -19,8 +20,8 @@ Plain Docker equivalents (no `make` required):
 docker build --target runtime -t bondengine:runtime .
 docker run --rm -v "$(pwd)/data/sample:/input:ro" bondengine:runtime python -m bondengine.cli --data-dir /input
 
-# Equivalent to: make run DATA_DIR=/path/to/data
-docker run --rm -v "/path/to/data:/input:ro" bondengine:runtime python -m bondengine.cli --data-dir /input
+# Equivalent to: make run DATA_DIR=/path/to/data ARGS="--extrapolation FLAT_FORWARD"
+docker run --rm -v "/path/to/data:/input:ro" bondengine:runtime python -m bondengine.cli --data-dir /input --extrapolation FLAT_FORWARD
 
 # Equivalent to: make test
 docker build --target test -t bondengine:test .

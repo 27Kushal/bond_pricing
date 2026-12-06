@@ -52,6 +52,7 @@ class PricingResult:
 class _DiscountSchedule:
     """Internal precomputed active cash flows and compounding exponents from settlement."""
 
+    bond_id: str
     active_cfs: tuple[CashFlow, ...]
     exponents: tuple[float, ...]
     amounts: tuple[float, ...]
@@ -67,17 +68,17 @@ def _prepare_discount_schedule(
 ) -> _DiscountSchedule:
     if isinstance(settlement_date, datetime) or not isinstance(settlement_date, date):
         raise TypeError(
-            f"settlement_date must be datetime.date, got {type(settlement_date).__name__}"
+            f"{bond.bond_id}: settlement_date must be datetime.date, got {type(settlement_date).__name__}"
         )
     if settlement_date < bond.issue_date:
         raise ValueError(
-            f"settlement_date ({settlement_date}) must be >= issue_date ({bond.issue_date})"
+            f"{bond.bond_id}: settlement_date ({settlement_date}) must be >= issue_date ({bond.issue_date})"
         )
 
     cfs = build_cashflows(bond, calendar=calendar)
     if settlement_date >= cfs[-1].accrual_end:
         raise ValueError(
-            f"settlement_date ({settlement_date}) must be < final accrual_end ({cfs[-1].accrual_end})"
+            f"{bond.bond_id}: settlement_date ({settlement_date}) must be < final accrual_end ({cfs[-1].accrual_end})"
         )
 
     i0 = 0
@@ -104,7 +105,7 @@ def _prepare_discount_schedule(
         tau_rem = cf0.accrual_factor - elapsed
         if tau_rem < -1e-12:
             raise ValueError(
-                f"Negative remaining period fraction {tau_rem} at settlement {settlement_date}"
+                f"{bond.bond_id}: negative remaining period fraction {tau_rem} at settlement {settlement_date}"
             )
         if tau_rem < 0.0:
             tau_rem = 0.0
@@ -123,6 +124,7 @@ def _prepare_discount_schedule(
         exponents.append(u)
 
     return _DiscountSchedule(
+        bond_id=bond.bond_id,
         active_cfs=active_cfs,
         exponents=tuple(exponents),
         amounts=tuple(cf.total_amount for cf in active_cfs),
@@ -139,13 +141,13 @@ def _eval_pv_and_deriv(
     """Evaluate dirty PV and d(PV)/dy using overflow-safe log-exp discounting."""
     freq = sched.frequency
     if ytm <= -freq:
-        raise ValueError(f"Yield {ytm} must be > -frequency ({-freq})")
+        raise ValueError(f"{sched.bond_id}: yield {ytm} must be > -frequency ({-freq})")
 
     log_base = math.log1p(ytm / freq)
     u_max = sched.exponents[-1]
     if -u_max * log_base > 650.0:
         raise OverflowError(
-            f"Discount factor overflows float64 at yield {ytm} for exponent {u_max}"
+            f"{sched.bond_id}: discount factor overflows float64 at yield {ytm} for exponent {u_max}"
         )
 
     pv = 0.0
@@ -176,7 +178,7 @@ def price_from_yield(
 ) -> PricingResult:
     """Price a bond given an annualized nominal yield compounded at bond.frequency."""
     if not math.isfinite(ytm):
-        raise ValueError(f"Yield must be finite, got {ytm}")
+        raise ValueError(f"{bond.bond_id}: yield must be finite, got {ytm}")
     sched = _prepare_discount_schedule(bond, settlement_date, calendar=calendar)
     dirty_pv, _ = _eval_pv_and_deriv(sched, ytm)
     clean_pv = dirty_pv - sched.accrued_amount
@@ -206,16 +208,16 @@ def yield_from_price(
 ) -> float:
     """Solve for annualized yield using safeguarded Newton-Raphson with bisection fallback."""
     if not math.isfinite(price) or price <= 0.0:
-        raise ValueError(f"Price must be finite and > 0, got {price}")
+        raise ValueError(f"{bond.bond_id}: price must be finite and > 0, got {price}")
     if max_iter <= 0:
-        raise ValueError(f"max_iter must be > 0, got {max_iter}")
+        raise ValueError(f"{bond.bond_id}: max_iter must be > 0, got {max_iter}")
 
     sched = _prepare_discount_schedule(bond, settlement_date, calendar=calendar)
     scale = sched.current_outstanding / 100.0
     target_dirty_pv = price * scale + (sched.accrued_amount if is_clean else 0.0)
     if target_dirty_pv <= 0.0:
         raise ValueError(
-            f"Target dirty PV must be > 0, got {target_dirty_pv} (clean price={price})"
+            f"{bond.bond_id}: target dirty PV must be > 0, got {target_dirty_pv} (clean price={price})"
         )
 
     freq = sched.frequency
@@ -229,7 +231,7 @@ def yield_from_price(
         pv_low, _ = _eval_pv_and_deriv(sched, low)
         if pv_low < target_dirty_pv:
             raise ValueError(
-                f"Cannot bracket target price {price}: even at y_min_safe={y_min_safe:.6f}, "
+                f"{bond.bond_id}: cannot bracket target price {price}: even at y_min_safe={y_min_safe:.6f}, "
                 f"PV={pv_low:.6e} < target={target_dirty_pv:.6e}"
             )
 
@@ -238,12 +240,12 @@ def yield_from_price(
     while pv_high > target_dirty_pv:
         if high >= 1e6:
             raise ValueError(
-                f"Cannot bracket target price {price}: yield exceeds upper bound 1e6"
+                f"{bond.bond_id}: cannot bracket target price {price}: yield exceeds upper bound 1e6"
             )
         high = min(1e6, high * 2.0 + 0.5)
         pv_high, _ = _eval_pv_and_deriv(sched, high)
 
-    pv_tol = 1e-11 * max(1.0, abs(target_dirty_pv))
+    pv_tol = 1e-13 * max(1.0, abs(target_dirty_pv))
     if abs(pv_low - target_dirty_pv) <= pv_tol:
         return low
     if abs(pv_high - target_dirty_pv) <= pv_tol:
@@ -264,7 +266,7 @@ def yield_from_price(
         else:
             high = y
 
-        y_tol = 1e-12 * max(1.0, abs(y))
+        y_tol = 1e-13 * max(1.0, abs(y))
         if (high - low) <= y_tol:
             return 0.5 * (low + high)
 
@@ -360,25 +362,44 @@ def prepare_batch(
     )
 
 
-def price_batch_from_yield_matrix(
+def _validate_batch_yields(
     batch: BatchScheduleMatrix,
     yields: Sequence[float] | np.ndarray,
-) -> BatchPricingResult:
-    """Vectorized NumPy valuation of a pre-packed BatchScheduleMatrix."""
+) -> tuple[np.ndarray, np.ndarray]:
+    """Validate batch yields and compute safe negative log-discount factors."""
     y_arr = np.asarray(yields, dtype=np.float64)
     if y_arr.shape != (len(batch.bond_ids),):
         raise ValueError(
             f"yields shape {y_arr.shape} does not match bond count ({len(batch.bond_ids)},)"
         )
-    if not np.all(np.isfinite(y_arr)):
-        raise ValueError("All yields must be finite")
-    if np.any(y_arr <= -batch.frequencies):
-        raise ValueError("All yields must satisfy y > -frequency")
+    non_finite = np.flatnonzero(~np.isfinite(y_arr))
+    if non_finite.size > 0:
+        idx = int(non_finite[0])
+        raise ValueError(f"{batch.bond_ids[idx]}: yield must be finite, got {y_arr[idx]}")
+    below_bound = np.flatnonzero(y_arr <= -batch.frequencies)
+    if below_bound.size > 0:
+        idx = int(below_bound[0])
+        raise ValueError(
+            f"{batch.bond_ids[idx]}: yield {y_arr[idx]} must be > -frequency ({-batch.frequencies[idx]})"
+        )
 
     log_bases = np.log1p(y_arr / batch.frequencies)[:, None]
     neg_log_dfs = -batch.exponents * log_bases * batch.mask
-    if np.any(neg_log_dfs > 650.0):
-        raise OverflowError("Discount factor overflows float64 in batch pricing")
+    overflow_rows = np.flatnonzero(np.any(neg_log_dfs > 650.0, axis=1))
+    if overflow_rows.size > 0:
+        idx = int(overflow_rows[0])
+        raise OverflowError(
+            f"{batch.bond_ids[idx]}: discount factor overflows float64 at yield {y_arr[idx]}"
+        )
+    return y_arr, neg_log_dfs
+
+
+def price_batch_from_yield_matrix(
+    batch: BatchScheduleMatrix,
+    yields: Sequence[float] | np.ndarray,
+) -> BatchPricingResult:
+    """Vectorized NumPy valuation of a pre-packed BatchScheduleMatrix."""
+    _, neg_log_dfs = _validate_batch_yields(batch, yields)
 
     dfs = np.exp(neg_log_dfs) * batch.mask
     dirty_pv = np.sum(batch.amounts * dfs, axis=1)

@@ -27,8 +27,12 @@ from bondengine.io import (
     load_demand_observations,
     load_holidays,
 )
-from bondengine.pricing import price_batch_from_yield, yield_from_price
-from bondengine.risk import risk_batch
+from bondengine.pricing import (
+    price_batch_from_yield,
+    price_from_yield,
+    yield_from_price,
+)
+from bondengine.risk import bond_risk, risk_batch
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -98,28 +102,50 @@ def run_pipeline(
     setts = [r.settlement_date for r in bond_records]
     curve_batch = price_batch_on_curve(bonds, setts, curve, calendar=calendar)
 
-    yield_bonds = [r.bond for r in bond_records if r.yield_input is not None]
-    yield_setts = [r.settlement_date for r in bond_records if r.yield_input is not None]
-    yield_inputs = [float(r.yield_input) for r in bond_records if r.yield_input is not None]
+    yield_pairs = [(idx, r) for idx, r in enumerate(bond_records) if r.yield_input is not None]
+    yield_bonds = [r.bond for _, r in yield_pairs]
+    yield_setts = [r.settlement_date for _, r in yield_pairs]
+    yield_inputs = [float(r.yield_input) for _, r in yield_pairs]  # type: ignore[arg-type]
 
-    y_batch = (
-        price_batch_from_yield(yield_bonds, yield_setts, yield_inputs, calendar=calendar)
-        if yield_bonds
-        else None
-    )
-    r_batch = (
-        risk_batch(yield_bonds, yield_setts, yield_inputs, calendar=calendar)
-        if yield_bonds
-        else None
-    )
-
-    yield_lookup: dict[str, dict[str, float]] = {}
-    if y_batch is not None and r_batch is not None:
-        for i, b in enumerate(yield_bonds):
-            solved_y = yield_from_price(
-                b, yield_setts[i], float(y_batch.clean_price[i]), calendar=calendar
+    y_batch = None
+    r_batch = None
+    if yield_pairs:
+        try:
+            y_batch = price_batch_from_yield(
+                yield_bonds, yield_setts, yield_inputs, calendar=calendar
             )
-            yield_lookup[b.bond_id] = {
+            r_batch = risk_batch(
+                yield_bonds, yield_setts, yield_inputs, calendar=calendar
+            )
+        except (ValueError, OverflowError) as exc:
+            for _, rec in yield_pairs:
+                row_id = rec.row_number or "?"
+                try:
+                    y_val = float(rec.yield_input)  # type: ignore[arg-type]
+                    price_from_yield(rec.bond, rec.settlement_date, y_val, calendar=calendar)
+                    bond_risk(rec.bond, rec.settlement_date, y_val, calendar=calendar)
+                except (ValueError, OverflowError) as row_exc:
+                    raise InputValidationError(
+                        "bonds.csv", row_id, "yield_input", str(row_exc)
+                    ) from row_exc
+            raise ValueError(str(exc)) from exc
+
+    yield_lookup: dict[int, dict[str, float]] = {}
+    if y_batch is not None and r_batch is not None:
+        for i, (orig_idx, rec) in enumerate(yield_pairs):
+            try:
+                solved_y = yield_from_price(
+                    rec.bond,
+                    rec.settlement_date,
+                    float(y_batch.clean_price[i]),
+                    calendar=calendar,
+                )
+            except (ValueError, OverflowError) as exc:
+                row_id = rec.row_number or "?"
+                raise InputValidationError(
+                    "bonds.csv", row_id, "yield_input", str(exc)
+                ) from exc
+            yield_lookup[orig_idx] = {
                 "yield_input": yield_inputs[i],
                 "clean_price": float(y_batch.clean_price[i]),
                 "dirty_price": float(y_batch.dirty_price[i]),
@@ -135,9 +161,15 @@ def run_pipeline(
     for idx, rec in enumerate(bond_records):
         bid = rec.bond.bond_id
         curve_clean = float(curve_batch.clean_price[idx])
-        curve_implied_y = yield_from_price(
-            rec.bond, rec.settlement_date, curve_clean, calendar=calendar
-        )
+        try:
+            curve_implied_y = yield_from_price(
+                rec.bond, rec.settlement_date, curve_clean, calendar=calendar
+            )
+        except (ValueError, OverflowError) as exc:
+            row_id = rec.row_number or "?"
+            raise InputValidationError(
+                "bonds.csv", row_id, "bond_id", f"{bid}: {exc}"
+            ) from exc
         entry: dict[str, Any] = {
             "bond_id": bid,
             "bond_type": rec.bond.bond_type.value,
@@ -152,8 +184,8 @@ def run_pipeline(
                 "implied_yield": curve_implied_y,
             },
         }
-        if bid in yield_lookup:
-            entry["yield_pricing_and_risk"] = yield_lookup[bid]
+        if idx in yield_lookup:
+            entry["yield_pricing_and_risk"] = yield_lookup[idx]
         bond_outputs.append(entry)
 
     elast = estimate_demand_elasticity(demand_obs)
@@ -201,7 +233,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             interpolation=InterpolationMethod(args.interpolation),
             extrapolation=ExtrapolationMethod(args.extrapolation),
         )
-    except (InputValidationError, ValueError, FileNotFoundError) as exc:
+    except (InputValidationError, ValueError, OverflowError, FileNotFoundError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

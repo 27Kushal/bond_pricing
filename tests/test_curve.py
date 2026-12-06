@@ -137,3 +137,15 @@ def test_curve_forward_settling_bond_pricing() -> None:
     priced = price_bond_on_curve(z_bond, date(2026, 7, 15), curve)
     expected = 100.0 * (curve.discount_factor(date(2028, 1, 15)) / curve.discount_factor(date(2026, 7, 15)))
     assert priced["clean_price"] == pytest.approx(expected, abs=1e-12)
+
+
+def test_maturity_beyond_curve_names_bond_and_suggests_extrapolation() -> None:
+    anchor = date(2026, 1, 15)
+    quotes = [
+        DepositQuote("DEP_6M", anchor, date(2026, 7, 15), rate=0.04),
+        DepositQuote("DEP_1Y", anchor, date(2027, 1, 15), rate=0.045),
+    ]
+    curve = bootstrap_curve(quotes)
+    long_bond = BondSpec("BOND_BEYOND_5Y", BondType.FIXED, anchor, date(2031, 1, 15), coupon_rate=0.05)
+    with pytest.raises(ValueError, match="BOND_BEYOND_5Y.*--extrapolation FLAT_FORWARD"):
+        price_bond_on_curve(long_bond, anchor, curve)

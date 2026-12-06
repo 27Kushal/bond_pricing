@@ -94,3 +94,97 @@ def test_bad_holidays_json_and_missing_dir(
 
     with pytest.raises(io.InputValidationError):
         io.load_holidays(d / "holidays.json")
+
+
+def test_duplicate_ids_rejected_with_file_row_field(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 1. Duplicate bond_id in bonds.csv
+    d = _copy_sample_dir(tmp_path)
+    bonds_file = d / "bonds.csv"
+    blines = bonds_file.read_text(encoding="utf-8").splitlines()
+    blines.append(blines[1])  # duplicate FIXED_3Y_8PCT at row 5
+    bonds_file.write_text("\n".join(blines) + "\n", encoding="utf-8")
+    assert cli.main(["--data-dir", str(d)]) != 0
+    err_b = capsys.readouterr().err
+    assert "bonds.csv" in err_b and "row 5" in err_b and "bond_id" in err_b
+
+    # 2. Duplicate instrument_id in curve_quotes.csv
+    shutil.copy(Path("data/sample/bonds.csv"), bonds_file)
+    quotes_file = d / "curve_quotes.csv"
+    qlines = quotes_file.read_text(encoding="utf-8").splitlines()
+    qlines.append(qlines[1].replace("2026-07-15", "2026-08-15"))
+    quotes_file.write_text("\n".join(qlines) + "\n", encoding="utf-8")
+    assert cli.main(["--data-dir", str(d)]) != 0
+    err_q = capsys.readouterr().err
+    assert "curve_quotes.csv" in err_q and "row 6" in err_q and "instrument_id" in err_q
+
+    # 3. Duplicate observation_id in demand.csv
+    shutil.copy(Path("data/sample/curve_quotes.csv"), quotes_file)
+    demand_file = d / "demand.csv"
+    dlines = demand_file.read_text(encoding="utf-8").splitlines()
+    dlines.append(dlines[1])
+    demand_file.write_text("\n".join(dlines) + "\n", encoding="utf-8")
+    assert cli.main(["--data-dir", str(d)]) != 0
+    err_d = capsys.readouterr().err
+    assert "demand.csv" in err_d and "row 7" in err_d and "observation_id" in err_d
+
+
+def test_utf8_bom_inputs_supported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    d = _copy_sample_dir(tmp_path)
+    for fname in ("bonds.csv", "curve_quotes.csv", "demand.csv", "holidays.json"):
+        p = d / fname
+        p.write_text(p.read_text(encoding="utf-8"), encoding="utf-8-sig")
+    rc = cli.main(["--data-dir", str(d)])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "ok"
+
+
+def test_yield_input_bound_and_overflow_name_row_and_bond(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    d = _copy_sample_dir(tmp_path)
+    bonds_file = d / "bonds.csv"
+    lines = bonds_file.read_text(encoding="utf-8").splitlines()
+    # yield_input == -frequency (-2.0) at row 2
+    lines[1] = lines[1].replace(",0.10,", ",-2.0,")
+    bonds_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert cli.main(["--data-dir", str(d)]) != 0
+    err1 = capsys.readouterr().err
+    assert "bonds.csv" in err1 and "row 2" in err1 and "yield_input" in err1
+
+    # Extreme yield near -frequency causing float64 overflow on long 50y bond
+    lines[1] = "LONG_OVERFLOW,FIXED,2026-01-15,2076-01-15,2026-01-15,100.0,0.04,2,30/360,UNADJUSTED,SHORT_FIRST,false,-1.9999999,"
+    # Keep maturity within curve or pass --extrapolation FLAT_FORWARD so yield overflow triggers
+    bonds_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert cli.main(["--data-dir", str(d), "--extrapolation", "FLAT_FORWARD"]) != 0
+    err2 = capsys.readouterr().err
+    assert "bonds.csv" in err2 and "row 2" in err2 and "yield_input" in err2 and "LONG_OVERFLOW" in err2
+
+
+def test_maturity_beyond_curve_cli_error_and_extrapolation_override(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    d = _copy_sample_dir(tmp_path)
+    bonds_file = d / "bonds.csv"
+    lines = bonds_file.read_text(encoding="utf-8").splitlines()
+    # Add a 5Y bond beyond sample curve's 3Y last node (2029-01-15)
+    lines.append(
+        "LONG_5Y_BEYOND,FIXED,2026-01-15,2031-01-15,2026-01-15,100.0,0.055,2,30/360,UNADJUSTED,SHORT_FIRST,false,0.05,"
+    )
+    bonds_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Fails by default naming bond and suggesting option
+    assert cli.main(["--data-dir", str(d)]) != 0
+    err = capsys.readouterr().err
+    assert "LONG_5Y_BEYOND" in err
+    assert "--extrapolation FLAT_FORWARD" in err
+
+    # Succeeds when --extrapolation FLAT_FORWARD is supplied
+    assert cli.main(["--data-dir", str(d), "--extrapolation", "FLAT_FORWARD"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert len(out["bonds"]) == 4
+    assert out["curve"]["extrapolation"] == "FLAT_FORWARD"

@@ -34,3 +34,13 @@
    - **Cause**: Similar to `pytest 9.2.0`, `hypothesis 6.168.5` uses `@dataclass(slots=True)` on `TreeNode` triggering Python 3.10.0's `dataclasses` slot-initialization bug (`AttributeError: 'TreeNode' object has no attribute 'is_exhausted'`).
    - **How found**: Running `.venv/bin/pytest` failed on all 3 Hypothesis tests in `tests/test_invariants.py`, whereas Docker `make test` (`Python 3.12.16`) passed 67/67.
    - **Fix**: Logged environment constraint (Docker target uses `Python 3.12.16`; local `.venv` non-Hypothesis tests run on Python 3.10.0, full suite verified via `make test` in Docker).
+
+7. **Missing duplicate-ID validation and `bond_id`-keyed CLI result lookup**
+   - **Cause**: `io.py` did not check uniqueness of `bond_id` (`bonds.csv`), `instrument_id` (`curve_quotes.csv`), or `observation_id` (`demand.csv`), and `cli.py` matched yield/risk results back to bonds via `yield_lookup[b.bond_id]`, which would silently overwrite duplicate IDs.
+   - **How found**: Identified by an independent Claude review.
+   - **Fix**: Enforced unique ID checks (`seen_ids`) raising `InputValidationError(file, row, field, ...)` in `load_bonds`, `load_curve_quotes`, and `load_demand_observations`; changed `cli.py` to key yield/risk lookups strictly by row index; added regression tests in `tests/test_io_cli.py`.
+
+8. **Yield solver early stopping (`pv_tol = 1e-11 * target_dirty_pv`) exceeding `1e-9` round-trip price invariant on premium bonds**
+   - **Cause**: `yield_from_price` stopped when `abs(err) <= 1e-11 * target_dirty_pv`. On a premium bond (`clean_price = 129.8828125`, `notional = 1000.0`), `1e-11 * 1298.83 / 10 = 1.30e-9`, allowing Newton-Raphson to exit with `1.109e-9` price round-trip error (`> 1e-9`).
+   - **How found**: Hypothesis property test `test_invariants_monotonic_dirty_clean_roundtrip_determinism` failed on `linux/amd64` Docker (`129.88281250110936 != 129.8828125 +/- 1e-9`).
+   - **Fix**: Tightened `pv_tol` and `y_tol` in `yield_from_price` from `1e-11`/`1e-12` to `1e-13` (well above float64 rounding floor `~1e-15`, ensuring `< 1e-10` round-trip price accuracy on premium bonds).

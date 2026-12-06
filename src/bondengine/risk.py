@@ -26,6 +26,7 @@ from bondengine.cashflows import BondSpec
 from bondengine.pricing import (
     BatchScheduleMatrix,
     _prepare_discount_schedule,
+    _validate_batch_yields,
     prepare_batch,
 )
 
@@ -52,18 +53,18 @@ def bond_risk(
 ) -> RiskResult:
     """Compute Macaulay duration, modified duration, convexity, and DV01."""
     if not math.isfinite(ytm):
-        raise ValueError(f"Yield must be finite, got {ytm}")
+        raise ValueError(f"{bond.bond_id}: yield must be finite, got {ytm}")
 
     sched = _prepare_discount_schedule(bond, settlement_date, calendar=calendar)
     freq = sched.frequency
     if ytm <= -freq:
-        raise ValueError(f"Yield {ytm} must be > -frequency ({-freq})")
+        raise ValueError(f"{bond.bond_id}: yield {ytm} must be > -frequency ({-freq})")
 
     log_base = math.log1p(ytm / freq)
     u_max = sched.exponents[-1]
     if -u_max * log_base > 650.0:
         raise OverflowError(
-            f"Discount factor overflows float64 at yield {ytm} for exponent {u_max}"
+            f"{bond.bond_id}: discount factor overflows float64 at yield {ytm} for exponent {u_max}"
         )
 
     base = 1.0 + ytm / freq
@@ -80,7 +81,7 @@ def bond_risk(
         weighted_t2 += t_j * (t_j + inv_freq) * pv_j
 
     if dirty_pv <= 0.0:
-        raise ValueError(f"Dirty PV must be > 0 to compute duration, got {dirty_pv}")
+        raise ValueError(f"{bond.bond_id}: dirty PV must be > 0 to compute duration, got {dirty_pv}")
 
     mac_dur = weighted_t / dirty_pv
     mod_dur = mac_dur / base
@@ -120,26 +121,15 @@ def risk_batch_from_matrix(
     yields: Sequence[float] | np.ndarray,
 ) -> BatchRiskResult:
     """Vectorized NumPy risk metrics from a pre-packed BatchScheduleMatrix."""
-    y_arr = np.asarray(yields, dtype=np.float64)
-    if y_arr.shape != (len(batch.bond_ids),):
-        raise ValueError(
-            f"yields shape {y_arr.shape} does not match bond count ({len(batch.bond_ids)},)"
-        )
-    if not np.all(np.isfinite(y_arr)):
-        raise ValueError("All yields must be finite")
-    if np.any(y_arr <= -batch.frequencies):
-        raise ValueError("All yields must satisfy y > -frequency")
-
-    log_bases = np.log1p(y_arr / batch.frequencies)[:, None]
-    neg_log_dfs = -batch.exponents * log_bases * batch.mask
-    if np.any(neg_log_dfs > 650.0):
-        raise OverflowError("Discount factor overflows float64 in batch risk")
+    y_arr, neg_log_dfs = _validate_batch_yields(batch, yields)
 
     dfs = np.exp(neg_log_dfs) * batch.mask
     pvs = batch.amounts * dfs
     dirty_pv = np.sum(pvs, axis=1)
-    if np.any(dirty_pv <= 0.0):
-        raise ValueError("Dirty PV must be > 0 for all bonds in batch risk")
+    bad_pv = np.flatnonzero(dirty_pv <= 0.0)
+    if bad_pv.size > 0:
+        idx = int(bad_pv[0])
+        raise ValueError(f"{batch.bond_ids[idx]}: dirty PV must be > 0 in batch risk, got {dirty_pv[idx]}")
 
     inv_freqs = (1.0 / batch.frequencies)[:, None]
     t_mat = batch.exponents * inv_freqs

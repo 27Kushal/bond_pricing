@@ -4,6 +4,7 @@ DOCKER := $(shell PATH="$(DOCKER_PATH)" command -v docker)
 IMAGE_RUNTIME := bondengine:runtime
 IMAGE_TEST := bondengine:test
 DATA_DIR ?= data/sample
+ARGS ?=
 ABS_DATA_DIR := $(abspath $(DATA_DIR))
 
 .PHONY: build build-test run test bench local-run clean
@@ -15,7 +16,7 @@ build-test:
 	PATH="$(DOCKER_PATH)" $(DOCKER) build --target test -t $(IMAGE_TEST) .
 
 run: build
-	PATH="$(DOCKER_PATH)" $(DOCKER) run --rm -v "$(ABS_DATA_DIR)":/input:ro $(IMAGE_RUNTIME) python -m bondengine.cli --data-dir /input
+	PATH="$(DOCKER_PATH)" $(DOCKER) run --rm -v "$(ABS_DATA_DIR)":/input:ro $(IMAGE_RUNTIME) python -m bondengine.cli --data-dir /input $(ARGS)
 
 test: build-test
 	PATH="$(DOCKER_PATH)" $(DOCKER) run --rm $(IMAGE_TEST)
@@ -24,7 +25,7 @@ bench: build
 	PATH="$(DOCKER_PATH)" $(DOCKER) run --rm $(IMAGE_RUNTIME) python scripts/benchmark.py
 
 local-run:
-	PYTHONPATH=src python3 -m bondengine.cli --data-dir "$(DATA_DIR)"
+	PYTHONPATH=src python3 -m bondengine.cli --data-dir "$(DATA_DIR)" $(ARGS)
 
 clean:
 	rm -rf __pycache__ .pytest_cache .hypothesis out

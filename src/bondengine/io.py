@@ -36,6 +36,7 @@ class BondRecord:
     bond: BondSpec
     settlement_date: date
     yield_input: float | None
+    row_number: int = 0
 
 
 def _parse_iso_date(raw: str, file_name: str, row: int, field: str) -> date:
@@ -84,7 +85,7 @@ def _read_csv_rows(path: Path, required_columns: tuple[str, ...]) -> list[tuple[
     if not path.is_file():
         raise FileNotFoundError(f"Required input file not found: {path}")
     file_name = path.name
-    with path.open("r", encoding="utf-8", newline="") as f:
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
         if reader.fieldnames is None:
             raise InputValidationError(file_name, 1, "<header>", "empty CSV file")
@@ -114,7 +115,7 @@ def load_holidays(path: Path) -> HolidayCalendar:
         raise FileNotFoundError(f"Required input file not found: {path}")
     file_name = path.name
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as exc:
         raise InputValidationError(file_name, exc.lineno, "<json>", exc.msg) from exc
 
@@ -151,11 +152,17 @@ def load_curve_quotes(path: Path) -> list[DepositQuote | BondQuote]:
     rows = _read_csv_rows(path, required)
     file_name = path.name
     quotes: list[DepositQuote | BondQuote] = []
+    seen_ids: set[str] = set()
 
     for row_num, row in rows:
         inst_id = row["instrument_id"].strip()
         if not inst_id:
             raise InputValidationError(file_name, row_num, "instrument_id", "must be non-empty")
+        if inst_id in seen_ids:
+            raise InputValidationError(
+                file_name, row_num, "instrument_id", f"duplicate instrument_id {inst_id!r}"
+            )
+        seen_ids.add(inst_id)
         inst_type = row["instrument_type"].strip().upper()
         sett = _parse_iso_date(row["settlement_date"], file_name, row_num, "settlement_date")
         mat = _parse_iso_date(row["maturity_date"], file_name, row_num, "maturity_date")
@@ -235,11 +242,17 @@ def load_bonds(path: Path) -> list[BondRecord]:
     rows = _read_csv_rows(path, required)
     file_name = path.name
     records: list[BondRecord] = []
+    seen_ids: set[str] = set()
 
     for row_num, row in rows:
         bond_id = row["bond_id"].strip()
         if not bond_id:
             raise InputValidationError(file_name, row_num, "bond_id", "must be non-empty")
+        if bond_id in seen_ids:
+            raise InputValidationError(
+                file_name, row_num, "bond_id", f"duplicate bond_id {bond_id!r}"
+            )
+        seen_ids.add(bond_id)
         try:
             btype: BondType = parse_bond_type(row["bond_type"])
         except ValueError as exc:
@@ -288,6 +301,13 @@ def load_bonds(path: Path) -> list[BondRecord]:
         y_val: float | None = (
             _parse_finite_float(y_raw, file_name, row_num, "yield_input") if y_raw else None
         )
+        if y_val is not None and y_val <= -freq:
+            raise InputValidationError(
+                file_name,
+                row_num,
+                "yield_input",
+                f"must be > -frequency ({-freq}), got {y_val}",
+            )
 
         amort_raw = row["amortization_schedule"].strip()
         amort: tuple[float, ...] | None = None
@@ -319,7 +339,9 @@ def load_bonds(path: Path) -> list[BondRecord]:
             field_hint = "amortization_schedule" if "amortization" in str(exc).lower() else "bond_type"
             raise InputValidationError(file_name, row_num, field_hint, str(exc)) from exc
 
-        records.append(BondRecord(bond=spec, settlement_date=sett, yield_input=y_val))
+        records.append(
+            BondRecord(bond=spec, settlement_date=sett, yield_input=y_val, row_number=row_num)
+        )
     return records
 
 
@@ -329,11 +351,17 @@ def load_demand_observations(path: Path) -> list[DemandObservation]:
     rows = _read_csv_rows(path, required)
     file_name = path.name
     obs: list[DemandObservation] = []
+    seen_ids: set[str] = set()
 
     for row_num, row in rows:
         obs_id = row["observation_id"].strip()
         if not obs_id:
             raise InputValidationError(file_name, row_num, "observation_id", "must be non-empty")
+        if obs_id in seen_ids:
+            raise InputValidationError(
+                file_name, row_num, "observation_id", f"duplicate observation_id {obs_id!r}"
+            )
+        seen_ids.add(obs_id)
         price = _parse_finite_float(row["price"], file_name, row_num, "price")
         if price <= 0.0:
             raise InputValidationError(file_name, row_num, "price", f"must be > 0, got {price}")

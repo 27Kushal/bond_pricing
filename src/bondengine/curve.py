@@ -439,6 +439,16 @@ def bootstrap_curve(
     )
 
 
+def _check_bond_curve_bounds(bond: BondSpec, final_date: date, curve: ZeroCurve) -> None:
+    """Reject maturities beyond the curve's last node clearly when extrapolation=RAISE."""
+    last_node = curve.node_dates[-1]
+    if final_date > last_node and curve.extrapolation == ExtrapolationMethod.RAISE:
+        raise ValueError(
+            f"{bond.bond_id}: maturity/cash-flow date {final_date} exceeds last curve node "
+            f"{last_node} with extrapolation=RAISE; pass --extrapolation FLAT_FORWARD or FLAT_ZERO"
+        )
+
+
 def price_bond_on_curve(
     bond: BondSpec,
     settlement_date: date,
@@ -453,19 +463,20 @@ def price_bond_on_curve(
     """
     if settlement_date < bond.issue_date:
         raise ValueError(
-            f"settlement_date ({settlement_date}) must be >= issue_date ({bond.issue_date})"
+            f"{bond.bond_id}: settlement_date ({settlement_date}) must be >= issue_date ({bond.issue_date})"
         )
     if settlement_date < curve.anchor_date:
         raise ValueError(
-            f"settlement_date ({settlement_date}) must be >= curve.anchor_date ({curve.anchor_date})"
+            f"{bond.bond_id}: settlement_date ({settlement_date}) must be >= curve.anchor_date ({curve.anchor_date})"
         )
     cfs = build_cashflows(bond, calendar=calendar)
     if settlement_date >= cfs[-1].accrual_end:
         raise ValueError(
-            f"settlement_date ({settlement_date}) must be < final accrual_end ({cfs[-1].accrual_end})"
+            f"{bond.bond_id}: settlement_date ({settlement_date}) must be < final accrual_end ({cfs[-1].accrual_end})"
         )
 
     active_cfs = [cf for cf in cfs if cf.accrual_end > settlement_date]
+    _check_bond_curve_bounds(bond, active_cfs[-1].accrual_end, curve)
     current_outstanding = active_cfs[0].outstanding_notional
     ai_per_100 = accrued_interest(bond, settlement_date, calendar=calendar)
     accrued_amount = ai_per_100 * (current_outstanding / 100.0)
@@ -517,6 +528,7 @@ def price_batch_on_curve(
         if sett >= cfs[-1].accrual_end:
             raise ValueError(f"{bond.bond_id}: settlement_date ({sett}) >= final accrual_end")
         active = [cf for cf in cfs if cf.accrual_end > sett]
+        _check_bond_curve_bounds(bond, active[-1].accrual_end, curve)
         active_lists.append(active)
         cur_out = active[0].outstanding_notional
         outstandings[i] = cur_out
